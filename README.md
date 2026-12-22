@@ -1,2 +1,0 @@
-# dmsdy
-spts script
