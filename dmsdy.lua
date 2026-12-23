@@ -1,6 +1,3 @@
--- SPTS: DOOMSDAY (FOR I AM <s>DOOM</s> AFK)
--- Dual-Mode: Full / Lite | Header: [— X] | Toggle UI: Delete | Sideward: F4 | NoClip: N (Full mode hotkey)
-
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
@@ -19,16 +16,9 @@ end)
 
 local CopyToClipboard = setclipboard or toclipboard or set_clipboard or nil
 
--- Optional: set to "rbxassetid://YOUR_ID" if you upload the Yggdrasil emblem as a Roblox decal.
--- Leave blank to use the built-in hex-rune Yggdrasil emblem.
 local YGGDRASIL_ASSET_ID = ""
-
--- Splash duration & progress bar settings (8 seconds, static/no animation)
 local SPLASH_DURATION = 8.0
 
--- ==========================================
--- DOOMSDAY / YGGDRASIL PALETTE & FONTS
--- ==========================================
 local ROOT_GLOW = Color3.fromRGB(76, 255, 136)
 local ROOT_ACTIVE = Color3.fromRGB(34, 184, 106)
 local ROOT_AURA = Color3.fromRGB(22, 132, 78)
@@ -125,15 +115,13 @@ local function detectInitialDeviceMode()
 	return "Full"
 end
 
--- ==========================================
--- CONFIGURATION STATE
--- ==========================================
 local initialMode = detectInitialDeviceMode()
 local splashActive = true
 local splashToken = 0
+local walkRunHeld = false
 
 local State = {
-	DeviceMode = initialMode, -- "Full" | "Lite"
+	DeviceMode = initialMode,
 	ActiveTab = "AUTO",
 	AimAtCamera = (initialMode == "Lite"),
 	Visible = true,
@@ -142,29 +130,24 @@ local State = {
 	NoClipKey = Enum.KeyCode.N,
 	ListeningForUiKey = false,
 
-	-- AUTO > Movements (Dash replaced by Sideward on F4)
 	AutoMove = false,
 	AutoJump = false,
 	AutoForward = false,
 	AutoSideward = false,
 
-	-- AUTO > Combat
 	AutoPunch = false,
 	AutoOrb = false,
 	AutoBulletPunch = false,
 	AutoSoulAttack = false,
 
-	-- AUTO > Toggles
 	WalkRun = false,
 	AuraToggle = false,
 
-	-- Calculator (Quick Mode)
 	CalcStatIndex = 1,
 	CalcGainRaw = "1M",
 	CalcCurrentRaw = "0",
 	CalcTargetRaw = "1M",
 
-	-- Settings & Visuals
 	MoveHold = 0.10,
 	DefaultJumpInterval = 0.15,
 	JumpInterval = 0.15,
@@ -197,6 +180,8 @@ local OriginalLighting = {
 	GlobalShadows = Lighting.GlobalShadows,
 }
 
+local SavedCollisions = {}
+
 local UIRefs = {
 	ToggleButtons = {},
 	ToggleRings = {},
@@ -223,9 +208,6 @@ local UIRefs = {
 	CalcUpdateFn = nil,
 }
 
--- ==========================================
--- STYLE, HEX-YGGDRASIL EMBLEM & HELPERS
--- ==========================================
 local function addCorner(instance, radius)
 	local corner = Instance.new("UICorner")
 	corner.CornerRadius = UDim.new(0, radius or 6)
@@ -511,7 +493,6 @@ local function shouldAlignAimToCamera()
 	return (State.DeviceMode == "Lite") or State.AimAtCamera
 end
 
--- Third-person safe camera-priority aim helper: never locks MouseBehavior or warps cursor
 local function alignAimToCamera()
 	if not shouldAlignAimToCamera() then
 		return nil
@@ -536,7 +517,7 @@ local function alignAimToCamera()
 end
 
 local function restoreAimBehavior(prevHumanoid)
-	if prevHumanoid then
+	if prevHumanoid and prevHumanoid.Parent then
 		pcall(function()
 			prevHumanoid.AutoRotate = true
 		end)
@@ -563,9 +544,16 @@ local function setCharacterCollisions(enabled)
 	for _, part in ipairs(char:GetDescendants()) do
 		if part:IsA("BasePart") then
 			if not enabled then
+				if SavedCollisions[part] == nil then
+					SavedCollisions[part] = part.CanCollide
+				end
 				part.CanCollide = false
-			elseif part.Name ~= "HumanoidRootPart" then
-				part.CanCollide = true
+			else
+				if SavedCollisions[part] ~= nil then
+					part.CanCollide = SavedCollisions[part]
+				elseif part.Name ~= "HumanoidRootPart" then
+					part.CanCollide = true
+				end
 			end
 		end
 	end
@@ -690,9 +678,6 @@ local function syncAllScrollFrames()
 	end)
 end
 
--- ==========================================
--- LIGHTING, TAB & DUAL MODE HELPERS
--- ==========================================
 local function applyLightingState()
 	if State.FullBright then
 		Lighting.GlobalShadows = false
@@ -751,6 +736,7 @@ local function applyDualModeLayout()
 		State.AutoSoulAttack = false
 		State.WalkRun = false
 		sendKeyUp(AutoFeatureMeta.WalkRun.actionKey)
+		walkRunHeld = false
 	end
 
 	local visibleTabs = isLite and { "AUTO", "Settings" } or { "AUTO", "Calculator", "Settings" }
@@ -923,6 +909,7 @@ local function onStateToggled(stateKey, value)
 		applyLightingState()
 	elseif stateKey == "WalkRun" and not value then
 		sendKeyUp(AutoFeatureMeta.WalkRun.actionKey)
+		walkRunHeld = false
 	elseif stateKey == "NoClip" then
 		setCharacterCollisions(not value)
 	end
@@ -942,14 +929,13 @@ local function stopAllAutomations()
 	State.WalkRun = false
 	State.AuraToggle = false
 	State.NoClip = false
+	State.ListeningForUiKey = false
 	sendKeyUp(AutoFeatureMeta.WalkRun.actionKey)
+	walkRunHeld = false
 	setCharacterCollisions(true)
 	refreshAllVisuals()
 end
 
--- ==========================================
--- BUILD SCREENGUI & FLOATING YGGDRASIL BUTTON
--- ==========================================
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "EnhancedMacroSptsGui"
 screenGui.ResetOnSpawn = false
@@ -987,9 +973,6 @@ floatingBtn.MouseButton1Click:Connect(function()
 	setPanelMinimized(false)
 end)
 
--- ==========================================
--- BUILD MAIN PANEL (656x548, SPTS: DOOMSDAY)
--- ==========================================
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainPanel"
 mainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -1012,7 +995,6 @@ uiScale.Scale = 1.0
 uiScale.Parent = mainFrame
 UIRefs.UiScale = uiScale
 
--- Header
 local header = Instance.new("Frame")
 header.Name = "Header"
 header.Size = UDim2.new(1, -24, 0, 62)
@@ -1052,7 +1034,6 @@ subtitleLabel.TextXAlignment = Enum.TextXAlignment.Left
 subtitleLabel.ZIndex = 8
 subtitleLabel.Parent = header
 
--- [— X] Header Controls
 local minBtn = Instance.new("TextButton")
 minBtn.Name = "MinimizeButton"
 minBtn.Size = UDim2.fromOffset(32, 32)
@@ -1089,7 +1070,6 @@ closeBtn.MouseButton1Click:Connect(function()
 	setPanelVisible(false)
 end)
 
--- Tab Bar
 local tabBar = Instance.new("Frame")
 tabBar.Name = "TabBar"
 tabBar.Size = UDim2.new(1, -24, 0, 40)
@@ -1525,7 +1505,6 @@ local autoPage = createTabButton("AUTO", "AUTO", 1, 3)
 local calcPage = createTabButton("Calculator", "CALCULATOR", 2, 3)
 local settingsPage = createTabButton("Settings", "SETTINGS", 3, 3)
 
--- TAB 1: AUTO
 addSectionHeader(autoPage, "Movements", 1)
 addAutoFeatureRow(autoPage, "AutoMove", 2)
 addAutoFeatureRow(autoPage, "AutoJump", 3)
@@ -1542,7 +1521,6 @@ addSectionHeader(autoPage, "Toggles", 11)
 addAutoFeatureRow(autoPage, "WalkRun", 12)
 addAutoFeatureRow(autoPage, "AuraToggle", 13)
 
--- TAB 2: CALCULATOR (Full Mode Only)
 addSectionHeader(calcPage, "Quick Mode Stat Calculator", 1)
 
 local statSelectorBtn = nil
@@ -1669,7 +1647,6 @@ UIRefs.CalcUpdateFn = function()
 	end
 end
 
--- TAB 3: SETTINGS
 addSectionHeader(settingsPage, "Settings", 1)
 
 do
@@ -1775,7 +1752,6 @@ addEditableNumberRow(
 	true
 )
 
--- Jump Interval (TextBox + OK + ON/OFF; OFF = default 0.15s, ON = custom value)
 do
 	local row = Instance.new("Frame")
 	row.Size = UDim2.new(1, -10, 0, 44)
@@ -1997,7 +1973,6 @@ do
 	stopBtn.MouseButton1Click:Connect(stopAllAutomations)
 end
 
--- Footer Telemetry Strip
 local footer = Instance.new("Frame")
 footer.Name = "FooterStrip"
 footer.Size = UDim2.new(1, -24, 0, 28)
@@ -2047,15 +2022,19 @@ creditLbl.TextXAlignment = Enum.TextXAlignment.Right
 creditLbl.ZIndex = 8
 creditLbl.Parent = footer
 
--- ==========================================
--- STATIC SPLASH GATE (NO ANIMATION)
--- ==========================================
+local activeSkipBtn = nil
+
 local function playSplashThenOpen(duration)
 	splashToken += 1
 	local myToken = splashToken
 	splashActive = true
 	mainFrame.Visible = false
 	floatingBtn.Visible = false
+
+	if activeSkipBtn and activeSkipBtn.Parent then
+		activeSkipBtn:Destroy()
+		activeSkipBtn = nil
+	end
 
 	local splashFrame = Instance.new("Frame")
 	splashFrame.Name = "DoomsdaySplash"
@@ -2074,6 +2053,41 @@ local function playSplashThenOpen(duration)
 	local splashScale = Instance.new("UIScale")
 	splashScale.Scale = (State.DeviceMode == "Lite") and 0.78 or 1.0
 	splashScale.Parent = splashFrame
+
+	local skipSplashBtn = Instance.new("TextButton")
+	skipSplashBtn.Name = "SkipSplashButton"
+	skipSplashBtn.AnchorPoint = Vector2.new(0, 1)
+	skipSplashBtn.Size = UDim2.fromOffset(78, 30)
+	skipSplashBtn.Position = UDim2.new(0.5, 156, 0.5, -151)
+	skipSplashBtn.BackgroundColor3 = BG_HEADER
+	skipSplashBtn.BorderSizePixel = 0
+	skipSplashBtn.Text = "SKIP"
+	skipSplashBtn.TextColor3 = ROOT_GLOW
+	skipSplashBtn.Font = FONT_TITLE
+	skipSplashBtn.TextSize = 12
+	skipSplashBtn.ZIndex = 60
+	skipSplashBtn.Parent = screenGui
+	addCorner(skipSplashBtn, 7)
+	applyMetallicSilverStroke(skipSplashBtn, 1.2, 0.2)
+	activeSkipBtn = skipSplashBtn
+
+	local function finishSplash()
+		splashToken += 1
+		if skipSplashBtn and skipSplashBtn.Parent then
+			skipSplashBtn:Destroy()
+		end
+		if activeSkipBtn == skipSplashBtn then
+			activeSkipBtn = nil
+		end
+		if splashFrame and splashFrame.Parent then
+			splashFrame:Destroy()
+		end
+		splashActive = false
+		selectTab("AUTO")
+		refreshAllVisuals()
+	end
+
+	skipSplashBtn.MouseButton1Click:Connect(finishSplash)
 
 	createYggdrasilSigil(splashFrame, 68, UDim2.new(0.5, 0, 0, 48), Vector2.new(0.5, 0.5), 52)
 
@@ -2187,18 +2201,11 @@ local function playSplashThenOpen(duration)
 		timeText.Text = string.format("%.1fs", math.max(0, duration - elapsed))
 	end
 
-	if splashFrame and splashFrame.Parent then
-		splashFrame:Destroy()
-	end
-
 	if splashToken == myToken then
-		splashActive = false
-		selectTab("AUTO")
-		refreshAllVisuals()
+		finishSplash()
 	end
 end
 
--- Initial Tab & Layout (pre-sync before splash; keep MainPanel hidden until splash ends)
 selectTab("AUTO")
 refreshAllVisuals()
 mainFrame.Visible = false
@@ -2215,16 +2222,27 @@ do
 	end
 end
 
-LocalPlayer.CharacterAdded:Connect(function()
-	task.wait(0.1)
+LocalPlayer.CharacterAdded:Connect(function(char)
+	SavedCollisions = {}
+	local hum = char:WaitForChild("Humanoid", 5)
+	if hum then
+		pcall(function()
+			hum.AutoRotate = true
+		end)
+	end
+	task.wait(0.25)
 	if State.NoClip then
 		setCharacterCollisions(false)
 	end
+	if State.WalkRun and State.DeviceMode == "Full" then
+		sendKeyDown(AutoFeatureMeta.WalkRun.actionKey)
+		walkRunHeld = true
+	else
+		sendKeyUp(AutoFeatureMeta.WalkRun.actionKey)
+		walkRunHeld = false
+	end
 end)
 
--- ==========================================
--- HOTKEYS (UI Toggle always works; N / F1-F7 disabled in Lite mode)
--- ==========================================
 UserInputService.InputBegan:Connect(function(input, gameProcessedEvent)
 	if input.UserInputType ~= Enum.UserInputType.Keyboard then
 		return
@@ -2248,7 +2266,6 @@ UserInputService.InputBegan:Connect(function(input, gameProcessedEvent)
 		return
 	end
 
-	-- Disable macro/noclip hotkeys on Lite mode
 	if State.DeviceMode == "Lite" then
 		return
 	end
@@ -2266,9 +2283,6 @@ UserInputService.InputBegan:Connect(function(input, gameProcessedEvent)
 	end
 end)
 
--- ==========================================
--- NOCLIP & INDEPENDENT EXECUTION LOOPS
--- ==========================================
 RunService.Stepped:Connect(function()
 	if not State.NoClip then
 		return
@@ -2354,18 +2368,16 @@ task.spawn(function()
 	end
 end)
 
--- Continuous Walk/Run loop with clean LeftControl release
 task.spawn(function()
-	local wasHolding = false
 	while true do
 		if State.WalkRun and State.DeviceMode == "Full" then
 			sendKeyDown(AutoFeatureMeta.WalkRun.actionKey)
-			wasHolding = true
+			walkRunHeld = true
 			task.wait(0.20)
 		else
-			if wasHolding then
+			if walkRunHeld then
 				sendKeyUp(AutoFeatureMeta.WalkRun.actionKey)
-				wasHolding = false
+				walkRunHeld = false
 			end
 			task.wait(0.05)
 		end
@@ -2383,7 +2395,6 @@ task.spawn(function()
 	end
 end)
 
--- Start the static 8-second splash gate
 task.spawn(function()
 	playSplashThenOpen(SPLASH_DURATION)
 end)
