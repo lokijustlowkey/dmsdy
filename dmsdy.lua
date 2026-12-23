@@ -118,6 +118,9 @@ local initialMode = detectInitialDeviceMode()
 local splashActive = true
 local splashToken = 0
 local walkRunHeld = false
+local Connections = {}
+local activeSkipBtn = nil
+local screenGui = nil
 
 local State = {
 	DeviceMode = initialMode,
@@ -127,6 +130,7 @@ local State = {
 	UiToggleKey = Enum.KeyCode.Delete,
 	NoClipKey = Enum.KeyCode.N,
 	ListeningForUiKey = false,
+	ScriptTerminated = false,
 
 	AutoMove = false,
 	AutoJump = false,
@@ -211,6 +215,13 @@ local UIRefs = {
 	ClickCursorFrame = nil,
 	ClickCursorLabel = nil,
 }
+
+local function trackConn(conn)
+	if conn then
+		table.insert(Connections, conn)
+	end
+	return conn
+end
 
 local function addCorner(instance, radius)
 	local corner = Instance.new("UICorner")
@@ -432,7 +443,10 @@ local function attachDrag(handle, target, onDragStateChanged, onPositionChanged)
 	local startPos = nil
 	local moved = false
 
-	handle.InputBegan:Connect(function(input)
+	trackConn(handle.InputBegan:Connect(function(input)
+		if State.ScriptTerminated then
+			return
+		end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
 			moved = false
@@ -440,10 +454,10 @@ local function attachDrag(handle, target, onDragStateChanged, onPositionChanged)
 			dragStart = input.Position
 			startPos = target.Position
 		end
-	end)
+	end))
 
-	UserInputService.InputChanged:Connect(function(input)
-		if not dragging or input ~= activeInput then
+	trackConn(UserInputService.InputChanged:Connect(function(input)
+		if State.ScriptTerminated or not dragging or input ~= activeInput then
 			return
 		end
 		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
@@ -461,9 +475,9 @@ local function attachDrag(handle, target, onDragStateChanged, onPositionChanged)
 				onPositionChanged(target)
 			end
 		end
-	end)
+	end))
 
-	UserInputService.InputEnded:Connect(function(input)
+	trackConn(UserInputService.InputEnded:Connect(function(input)
 		if dragging and input == activeInput then
 			dragging = false
 			activeInput = nil
@@ -471,10 +485,13 @@ local function attachDrag(handle, target, onDragStateChanged, onPositionChanged)
 				onDragStateChanged(moved)
 			end
 		end
-	end)
+	end))
 end
 
 local function sendKeyDown(keyCode)
+	if State.ScriptTerminated then
+		return
+	end
 	if VirtualInputManager then
 		pcall(function()
 			VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
@@ -491,12 +508,18 @@ local function sendKeyUp(keyCode)
 end
 
 local function tapKey(keyCode, holdTime)
+	if State.ScriptTerminated then
+		return
+	end
 	sendKeyDown(keyCode)
 	task.wait(holdTime or 0.03)
 	sendKeyUp(keyCode)
 end
 
 local function holdKey(keyCode, duration)
+	if State.ScriptTerminated then
+		return
+	end
 	sendKeyDown(keyCode)
 	task.wait(duration)
 	sendKeyUp(keyCode)
@@ -535,9 +558,12 @@ local function updateClickCursorVisibility()
 	if not cursor then
 		return
 	end
-	cursor.Visible = State.AutoClickerEnabled and (not splashActive)
+	cursor.Visible = (not State.ScriptTerminated) and State.AutoClickerEnabled and (not splashActive)
 	if cursor.Visible and (State.AutoClickPosX == nil or State.AutoClickPosY == nil) then
 		task.defer(function()
+			if State.ScriptTerminated then
+				return
+			end
 			if cursor.AbsoluteSize.X > 0 then
 				local center = cursor.AbsolutePosition + (cursor.AbsoluteSize * 0.5)
 				State.AutoClickPosX = center.X
@@ -548,6 +574,9 @@ local function updateClickCursorVisibility()
 end
 
 local function triggerAutoClickAtCurrentTarget()
+	if State.ScriptTerminated then
+		return
+	end
 	local x, y = getAutoClickCoords()
 	State.AutoClickPosX = x
 	State.AutoClickPosY = y
@@ -573,10 +602,10 @@ local function triggerAutoClickAtCurrentTarget()
 		end
 	end
 
-	if UIRefs.ClickCursorLabel then
+	if UIRefs.ClickCursorLabel and not State.ScriptTerminated then
 		UIRefs.ClickCursorLabel.Text = "TAP"
 		task.delay(0.06, function()
-			if UIRefs.ClickCursorLabel and State.AutoClickerEnabled then
+			if not State.ScriptTerminated and UIRefs.ClickCursorLabel and State.AutoClickerEnabled then
 				UIRefs.ClickCursorLabel.Text = "DRAG"
 			end
 		end)
@@ -719,7 +748,13 @@ local function anyAutomationActive()
 end
 
 local function syncAllScrollFrames()
+	if State.ScriptTerminated then
+		return
+	end
 	task.defer(function()
+		if State.ScriptTerminated then
+			return
+		end
 		for _, syncFn in ipairs(UIRefs.ScrollSyncFns) do
 			pcall(syncFn)
 		end
@@ -752,6 +787,9 @@ local function applyLightingState()
 end
 
 local function selectTab(tabId)
+	if State.ScriptTerminated then
+		return
+	end
 	if State.DeviceMode == "Lite" and tabId == "Calculator" then
 		tabId = "AUTO"
 	end
@@ -774,6 +812,9 @@ local function selectTab(tabId)
 end
 
 local function applyDualModeLayout()
+	if State.ScriptTerminated then
+		return
+	end
 	local isLite = (State.DeviceMode == "Lite")
 
 	if isLite then
@@ -868,6 +909,9 @@ local function applyDualModeLayout()
 end
 
 local function refreshAllVisuals()
+	if State.ScriptTerminated then
+		return
+	end
 	for stateKey in pairs(UIRefs.ToggleButtons) do
 		styleToggleButton(stateKey, State[stateKey] == true)
 	end
@@ -904,6 +948,9 @@ local function refreshAllVisuals()
 end
 
 local function setDeviceMode(mode)
+	if State.ScriptTerminated then
+		return
+	end
 	State.DeviceMode = (mode == "Lite") and "Lite" or "Full"
 	if State.DeviceMode == "Full" then
 		State.Minimized = false
@@ -916,6 +963,9 @@ local function setDeviceMode(mode)
 end
 
 local function setPanelMinimized(minimized)
+	if State.ScriptTerminated then
+		return
+	end
 	State.Minimized = minimized
 	State.Visible = not minimized
 	if UIRefs.MainFrame and not splashActive then
@@ -925,6 +975,9 @@ local function setPanelMinimized(minimized)
 end
 
 local function setPanelVisible(vis)
+	if State.ScriptTerminated then
+		return
+	end
 	State.Visible = vis
 	State.Minimized = not vis
 	if UIRefs.MainFrame and not splashActive then
@@ -934,6 +987,9 @@ local function setPanelVisible(vis)
 end
 
 local function onStateToggled(stateKey, value)
+	if State.ScriptTerminated then
+		return
+	end
 	State[stateKey] = value
 
 	if stateKey == "FullBright" then
@@ -975,10 +1031,44 @@ local function stopAllAutomations()
 	sendKeyUp(AutoFeatureMeta.WalkRun.actionKey)
 	walkRunHeld = false
 	setCharacterCollisions(true)
-	refreshAllVisuals()
+	if not State.ScriptTerminated then
+		refreshAllVisuals()
+	end
 end
 
-local screenGui = Instance.new("ScreenGui")
+local function terminateScript()
+	if State.ScriptTerminated then
+		return
+	end
+	State.ScriptTerminated = true
+	splashToken += 1
+	splashActive = false
+
+	stopAllAutomations()
+	State.FullBright = false
+	State.NightMode = false
+	applyLightingState()
+
+	for _, conn in ipairs(Connections) do
+		if conn and conn.Connected then
+			pcall(function()
+				conn:Disconnect()
+			end)
+		end
+	end
+	table.clear(Connections)
+
+	if activeSkipBtn and activeSkipBtn.Parent then
+		activeSkipBtn:Destroy()
+		activeSkipBtn = nil
+	end
+	if screenGui and screenGui.Parent then
+		screenGui:Destroy()
+		screenGui = nil
+	end
+end
+
+screenGui = Instance.new("ScreenGui")
 screenGui.Name = "EnhancedMacroSptsGui"
 screenGui.ResetOnSpawn = false
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
@@ -1244,7 +1334,7 @@ local function createTabButton(tabId, displayText, index, total)
 		local y = listLayout.AbsoluteContentSize.Y + 28
 		page.CanvasSize = UDim2.fromOffset(0, math.max(y, page.AbsoluteSize.Y + 1))
 	end
-	listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncCanvas)
+	trackConn(listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncCanvas))
 	table.insert(UIRefs.ScrollSyncFns, syncCanvas)
 
 	UIRefs.TabHolders[tabId] = holder
@@ -2048,7 +2138,7 @@ do
 			copyBtn.Text = "Clipboard Unsupported: superpowertrainingsimulator.wiki"
 		end
 		task.delay(2, function()
-			if copyBtn then
+			if copyBtn and not State.ScriptTerminated then
 				copyBtn.Text = "Copy Wiki Link (superpowertrainingsimulator.wiki)"
 			end
 		end)
@@ -2079,6 +2169,32 @@ do
 	addCorner(stopBtn, 6)
 	applyMetallicSilverStroke(stopBtn, 1, 0.25)
 	stopBtn.MouseButton1Click:Connect(stopAllAutomations)
+end
+
+do
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, -10, 0, 46)
+	row.BackgroundColor3 = BG_ROW
+	row.BorderSizePixel = 0
+	row.LayoutOrder = 15
+	row.Parent = settingsPage
+	addCorner(row, 7)
+	applyMetallicSilverStroke(row, 1, 0.45)
+	table.insert(UIRefs.LiteSettingsRows, row)
+
+	local termBtn = Instance.new("TextButton")
+	termBtn.Size = UDim2.new(1, -16, 0, 32)
+	termBtn.Position = UDim2.fromOffset(8, 7)
+	termBtn.BackgroundColor3 = Color3.fromRGB(120, 28, 36)
+	termBtn.BorderSizePixel = 0
+	termBtn.Text = "TERMINATE SCRIPT"
+	termBtn.TextColor3 = TEXT_WHITE
+	termBtn.Font = FONT_TITLE
+	termBtn.TextSize = 13
+	termBtn.Parent = row
+	addCorner(termBtn, 6)
+	applyMetallicSilverStroke(termBtn, 1, 0.25)
+	termBtn.MouseButton1Click:Connect(terminateScript)
 end
 
 local footer = Instance.new("Frame")
@@ -2130,9 +2246,10 @@ creditLbl.TextXAlignment = Enum.TextXAlignment.Right
 creditLbl.ZIndex = 8
 creditLbl.Parent = footer
 
-local activeSkipBtn = nil
-
 local function playSplashThenOpen(duration)
+	if State.ScriptTerminated then
+		return
+	end
 	splashToken += 1
 	local myToken = splashToken
 	splashActive = true
@@ -2192,6 +2309,9 @@ local function playSplashThenOpen(duration)
 			splashFrame:Destroy()
 		end
 		splashActive = false
+		if State.ScriptTerminated then
+			return
+		end
 		selectTab("AUTO")
 		refreshAllVisuals()
 	end
@@ -2301,8 +2421,11 @@ local function playSplashThenOpen(duration)
 	timeText.Parent = splashFrame
 
 	local elapsed = 0
-	while elapsed < duration and splashToken == myToken do
+	while elapsed < duration and splashToken == myToken and not State.ScriptTerminated do
 		local dt = task.wait(0.1)
+		if State.ScriptTerminated or splashToken ~= myToken then
+			break
+		end
 		elapsed = math.min(duration, elapsed + dt)
 		local alpha = elapsed / duration
 		barFill.Size = UDim2.new(alpha, 0, 1, 0)
@@ -2310,7 +2433,7 @@ local function playSplashThenOpen(duration)
 		timeText.Text = string.format("%.1fs", math.max(0, duration - elapsed))
 	end
 
-	if splashToken == myToken then
+	if splashToken == myToken and not State.ScriptTerminated then
 		finishSplash()
 	end
 end
@@ -2324,15 +2447,21 @@ updateClickCursorVisibility()
 do
 	local cam = Workspace.CurrentCamera
 	if cam then
-		cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+		trackConn(cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+			if State.ScriptTerminated then
+				return
+			end
 			if State.DeviceMode == "Lite" then
 				applyDualModeLayout()
 			end
-		end)
+		end))
 	end
 end
 
-LocalPlayer.CharacterAdded:Connect(function(char)
+trackConn(LocalPlayer.CharacterAdded:Connect(function(char)
+	if State.ScriptTerminated then
+		return
+	end
 	SavedCollisions = {}
 	local hum = char:WaitForChild("Humanoid", 5)
 	if hum then
@@ -2341,6 +2470,9 @@ LocalPlayer.CharacterAdded:Connect(function(char)
 		end)
 	end
 	task.wait(0.25)
+	if State.ScriptTerminated then
+		return
+	end
 	if State.NoClip then
 		setCharacterCollisions(false)
 	end
@@ -2351,10 +2483,10 @@ LocalPlayer.CharacterAdded:Connect(function(char)
 		sendKeyUp(AutoFeatureMeta.WalkRun.actionKey)
 		walkRunHeld = false
 	end
-end)
+end))
 
-UserInputService.InputBegan:Connect(function(input, gameProcessedEvent)
-	if input.UserInputType ~= Enum.UserInputType.Keyboard then
+trackConn(UserInputService.InputBegan:Connect(function(input, gameProcessedEvent)
+	if State.ScriptTerminated or input.UserInputType ~= Enum.UserInputType.Keyboard then
 		return
 	end
 
@@ -2391,19 +2523,19 @@ UserInputService.InputBegan:Connect(function(input, gameProcessedEvent)
 			return
 		end
 	end
-end)
+end))
 
-RunService.Stepped:Connect(function()
-	if not State.NoClip then
+trackConn(RunService.Stepped:Connect(function()
+	if State.ScriptTerminated or not State.NoClip then
 		return
 	end
 	setCharacterCollisions(false)
-end)
+end))
 
 task.spawn(function()
 	local moveIdx = 1
 	local sideIdx = 1
-	while true do
+	while not State.ScriptTerminated do
 		if State.AutoMove then
 			local seq = AutoFeatureMeta.AutoMove.actionKeys
 			local keyCode = seq[moveIdx]
@@ -2423,7 +2555,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-	while true do
+	while not State.ScriptTerminated do
 		if State.AutoJump then
 			tapKey(AutoFeatureMeta.AutoJump.actionKey, 0.03)
 			local waitTime = State.CustomJumpInterval and State.JumpInterval or State.DefaultJumpInterval
@@ -2435,7 +2567,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-	while true do
+	while not State.ScriptTerminated do
 		if State.AutoPunch and State.DeviceMode == "Full" then
 			tapKey(AutoFeatureMeta.AutoPunch.actionKey, 0.03)
 			task.wait(0.08)
@@ -2446,7 +2578,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-	while true do
+	while not State.ScriptTerminated do
 		if State.AutoOrb and State.DeviceMode == "Full" then
 			tapKey(AutoFeatureMeta.AutoOrb.actionKey, 0.03)
 			task.wait(0.08)
@@ -2457,7 +2589,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-	while true do
+	while not State.ScriptTerminated do
 		if State.AutoBulletPunch and State.DeviceMode == "Full" then
 			tapKey(AutoFeatureMeta.AutoBulletPunch.actionKey, 0.03)
 			task.wait(0.08)
@@ -2468,7 +2600,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-	while true do
+	while not State.ScriptTerminated do
 		if State.AutoSoulAttack and State.DeviceMode == "Full" then
 			tapKey(AutoFeatureMeta.AutoSoulAttack.actionKey, 0.03)
 			task.wait(0.08)
@@ -2479,7 +2611,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-	while true do
+	while not State.ScriptTerminated do
 		if State.WalkRun and State.DeviceMode == "Full" then
 			sendKeyDown(AutoFeatureMeta.WalkRun.actionKey)
 			walkRunHeld = true
@@ -2495,7 +2627,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-	while true do
+	while not State.ScriptTerminated do
 		if State.AuraToggle then
 			tapKey(AutoFeatureMeta.AuraToggle.actionKey, 0.03)
 			task.wait(0.25)
@@ -2506,7 +2638,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-	while true do
+	while not State.ScriptTerminated do
 		if State.AutoClickerEnabled and not splashActive then
 			triggerAutoClickAtCurrentTarget()
 			task.wait(math.clamp(State.AutoClickInterval, 0.03, 5.00))
