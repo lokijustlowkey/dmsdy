@@ -73,7 +73,6 @@ local LITE_AUTO_KEYS = {
 	AutoMove = true,
 	AutoJump = true,
 	AutoSideward = true,
-	AutoOrb = true,
 	AuraToggle = true,
 }
 
@@ -123,7 +122,6 @@ local walkRunHeld = false
 local State = {
 	DeviceMode = initialMode,
 	ActiveTab = "AUTO",
-	AimAtCamera = (initialMode == "Lite"),
 	Visible = true,
 	Minimized = false,
 	UiToggleKey = Enum.KeyCode.Delete,
@@ -142,6 +140,11 @@ local State = {
 
 	WalkRun = false,
 	AuraToggle = false,
+
+	AutoClickerEnabled = false,
+	AutoClickInterval = 0.12,
+	AutoClickPosX = nil,
+	AutoClickPosY = nil,
 
 	CalcStatIndex = 1,
 	CalcGainRaw = "1M",
@@ -202,10 +205,11 @@ local UIRefs = {
 	FloatingBadgeBtn = nil,
 	FloatingRingStroke = nil,
 	DeviceModeBtn = nil,
-	AimAtCameraBtn = nil,
 	StatusLabel = nil,
 	ModeFooterLabel = nil,
 	CalcUpdateFn = nil,
+	ClickCursorFrame = nil,
+	ClickCursorLabel = nil,
 }
 
 local function addCorner(instance, radius)
@@ -421,7 +425,7 @@ local function styleToggleButton(stateKey, enabled)
 	end
 end
 
-local function attachDrag(handle, target, onDragStateChanged)
+local function attachDrag(handle, target, onDragStateChanged, onPositionChanged)
 	local dragging = false
 	local activeInput = nil
 	local dragStart = nil
@@ -453,6 +457,9 @@ local function attachDrag(handle, target, onDragStateChanged)
 				startPos.Y.Scale,
 				startPos.Y.Offset + delta.Y
 			)
+			if onPositionChanged then
+				onPositionChanged(target)
+			end
 		end
 	end)
 
@@ -489,51 +496,91 @@ local function tapKey(keyCode, holdTime)
 	sendKeyUp(keyCode)
 end
 
-local function shouldAlignAimToCamera()
-	return (State.DeviceMode == "Lite") or State.AimAtCamera
-end
-
-local function alignAimToCamera()
-	if not shouldAlignAimToCamera() then
-		return nil
-	end
-
-	local cam = Workspace.CurrentCamera
-	local char = LocalPlayer.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
-	if cam and root and humanoid and humanoid.Health > 0 then
-		local look = cam.CFrame.LookVector
-		local flatLook = Vector3.new(look.X, 0, look.Z)
-		if flatLook.Magnitude > 0.01 then
-			pcall(function()
-				humanoid.AutoRotate = false
-				root.CFrame = CFrame.lookAt(root.Position, root.Position + flatLook)
-			end)
-			return humanoid
-		end
-	end
-	return nil
-end
-
-local function restoreAimBehavior(prevHumanoid)
-	if prevHumanoid and prevHumanoid.Parent then
-		pcall(function()
-			prevHumanoid.AutoRotate = true
-		end)
-	end
-end
-
-local function tapCombatKey(keyCode, holdTime)
-	local prevHum = alignAimToCamera()
-	tapKey(keyCode, holdTime)
-	restoreAimBehavior(prevHum)
-end
-
 local function holdKey(keyCode, duration)
 	sendKeyDown(keyCode)
 	task.wait(duration)
 	sendKeyUp(keyCode)
+end
+
+local function getAutoClickCoords()
+	local cursor = UIRefs.ClickCursorFrame
+	if cursor and cursor.AbsoluteSize.X > 0 then
+		local center = cursor.AbsolutePosition + (cursor.AbsoluteSize * 0.5)
+		return center.X, center.Y
+	end
+	if State.AutoClickPosX and State.AutoClickPosY then
+		return State.AutoClickPosX, State.AutoClickPosY
+	end
+	local cam = Workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+	return vp.X * 0.5, vp.Y * 0.5
+end
+
+local function syncClickCursorPosition()
+	local cursor = UIRefs.ClickCursorFrame
+	if not cursor then
+		return
+	end
+	if State.AutoClickPosX and State.AutoClickPosY then
+		cursor.AnchorPoint = Vector2.new(0.5, 0.5)
+		cursor.Position = UDim2.fromOffset(State.AutoClickPosX, State.AutoClickPosY)
+	else
+		cursor.AnchorPoint = Vector2.new(0.5, 0.5)
+		cursor.Position = UDim2.fromScale(0.5, 0.5)
+	end
+end
+
+local function updateClickCursorVisibility()
+	local cursor = UIRefs.ClickCursorFrame
+	if not cursor then
+		return
+	end
+	cursor.Visible = State.AutoClickerEnabled and (not splashActive)
+	if cursor.Visible and (State.AutoClickPosX == nil or State.AutoClickPosY == nil) then
+		task.defer(function()
+			if cursor.AbsoluteSize.X > 0 then
+				local center = cursor.AbsolutePosition + (cursor.AbsoluteSize * 0.5)
+				State.AutoClickPosX = center.X
+				State.AutoClickPosY = center.Y
+			end
+		end)
+	end
+end
+
+local function triggerAutoClickAtCurrentTarget()
+	local x, y = getAutoClickCoords()
+	State.AutoClickPosX = x
+	State.AutoClickPosY = y
+
+	if VirtualInputManager then
+		local tapped = false
+		if State.DeviceMode == "Lite" and UserInputService.TouchEnabled then
+			pcall(function()
+				if VirtualInputManager.SendTouchEvent then
+					VirtualInputManager:SendTouchEvent(1, Enum.UserInputState.Begin.Value, x, y)
+					task.wait(0.02)
+					VirtualInputManager:SendTouchEvent(1, Enum.UserInputState.End.Value, x, y)
+					tapped = true
+				end
+			end)
+		end
+		if not tapped then
+			pcall(function()
+				VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
+				task.wait(0.02)
+				VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
+			end)
+		end
+	end
+
+	if UIRefs.ClickCursorLabel then
+		UIRefs.ClickCursorLabel.Text = "TAP"
+		task.delay(0.06, function()
+			if UIRefs.ClickCursorLabel and State.AutoClickerEnabled then
+				UIRefs.ClickCursorLabel.Text = "DRAG"
+			end
+		end)
+	end
 end
 
 local function setCharacterCollisions(enabled)
@@ -667,6 +714,7 @@ local function anyAutomationActive()
 		or State.AutoSoulAttack
 		or State.WalkRun
 		or State.AuraToggle
+		or State.AutoClickerEnabled
 		or State.NoClip
 end
 
@@ -729,9 +777,9 @@ local function applyDualModeLayout()
 	local isLite = (State.DeviceMode == "Lite")
 
 	if isLite then
-		State.AimAtCamera = true
 		State.AutoForward = false
 		State.AutoPunch = false
+		State.AutoOrb = false
 		State.AutoBulletPunch = false
 		State.AutoSoulAttack = false
 		State.WalkRun = false
@@ -790,16 +838,6 @@ local function applyDualModeLayout()
 		UIRefs.DeviceModeBtn.BackgroundColor3 = isLite and ROOT_ACTIVE or BG_BTN_OFF
 	end
 
-	if UIRefs.AimAtCameraBtn then
-		if isLite then
-			UIRefs.AimAtCameraBtn.Text = "ON (Req)"
-			UIRefs.AimAtCameraBtn.BackgroundColor3 = ROOT_ACTIVE
-		else
-			UIRefs.AimAtCameraBtn.Text = State.AimAtCamera and "ON" or "OFF"
-			UIRefs.AimAtCameraBtn.BackgroundColor3 = State.AimAtCamera and ROOT_ACTIVE or BG_BTN_OFF
-		end
-	end
-
 	if UIRefs.UiScale then
 		if isLite then
 			local cam = Workspace.CurrentCamera
@@ -825,6 +863,7 @@ local function applyDualModeLayout()
 		UIRefs.FloatingBadgeBtn.Visible = showFloating
 	end
 
+	updateClickCursorVisibility()
 	syncAllScrollFrames()
 end
 
@@ -912,6 +951,8 @@ local function onStateToggled(stateKey, value)
 		walkRunHeld = false
 	elseif stateKey == "NoClip" then
 		setCharacterCollisions(not value)
+	elseif stateKey == "AutoClickerEnabled" then
+		updateClickCursorVisibility()
 	end
 
 	refreshAllVisuals()
@@ -928,6 +969,7 @@ local function stopAllAutomations()
 	State.AutoSoulAttack = false
 	State.WalkRun = false
 	State.AuraToggle = false
+	State.AutoClickerEnabled = false
 	State.NoClip = false
 	State.ListeningForUiKey = false
 	sendKeyUp(AutoFeatureMeta.WalkRun.actionKey)
@@ -941,6 +983,54 @@ screenGui.Name = "EnhancedMacroSptsGui"
 screenGui.ResetOnSpawn = false
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.Parent = guiParent
+
+local clickCursor = Instance.new("Frame")
+clickCursor.Name = "AutoClickerCursor"
+clickCursor.AnchorPoint = Vector2.new(0.5, 0.5)
+clickCursor.Size = UDim2.fromOffset(54, 54)
+clickCursor.Position = UDim2.fromScale(0.5, 0.5)
+clickCursor.BackgroundColor3 = BG_MAIN
+clickCursor.BackgroundTransparency = 0.25
+clickCursor.BorderSizePixel = 0
+clickCursor.Active = true
+clickCursor.Visible = false
+clickCursor.ZIndex = 70
+clickCursor.Parent = screenGui
+UIRefs.ClickCursorFrame = clickCursor
+addCorner(clickCursor, 999)
+local cursorStroke = applyMetallicSilverStroke(clickCursor, 2, 0.05)
+cursorStroke.Color = ROOT_GLOW
+
+local cursorInner = Instance.new("Frame")
+cursorInner.Size = UDim2.fromOffset(10, 10)
+cursorInner.Position = UDim2.fromScale(0.5, 0.5)
+cursorInner.AnchorPoint = Vector2.new(0.5, 0.5)
+cursorInner.BackgroundColor3 = ROOT_GLOW
+cursorInner.BorderSizePixel = 0
+cursorInner.ZIndex = 71
+cursorInner.Parent = clickCursor
+addCorner(cursorInner, 999)
+
+local cursorLabel = Instance.new("TextLabel")
+cursorLabel.Size = UDim2.new(1, 24, 0, 16)
+cursorLabel.Position = UDim2.new(0.5, 0, 1, 4)
+cursorLabel.AnchorPoint = Vector2.new(0.5, 0)
+cursorLabel.BackgroundColor3 = BG_HEADER
+cursorLabel.BackgroundTransparency = 0.15
+cursorLabel.Text = "DRAG"
+cursorLabel.TextColor3 = ROOT_GLOW
+cursorLabel.Font = FONT_TITLE
+cursorLabel.TextSize = 10
+cursorLabel.ZIndex = 71
+cursorLabel.Parent = clickCursor
+UIRefs.ClickCursorLabel = cursorLabel
+addCorner(cursorLabel, 4)
+
+attachDrag(clickCursor, clickCursor, nil, function(target)
+	local center = target.AbsolutePosition + (target.AbsoluteSize * 0.5)
+	State.AutoClickPosX = center.X
+	State.AutoClickPosY = center.Y
+end)
 
 local floatingBtn = Instance.new("TextButton")
 floatingBtn.Name = "FloatingYggdrasilBtn"
@@ -1690,48 +1780,66 @@ do
 	end)
 end
 
+addToggleRow(settingsPage, "Auto Clicker (Cursor)", "AutoClickerEnabled", 3, true)
+
+addEditableNumberRow(
+	settingsPage,
+	"Auto Click Interval",
+	function() return State.AutoClickInterval end,
+	function(v) State.AutoClickInterval = tonumber(string.format("%.2f", v)) or v end,
+	0.02,
+	0.03,
+	5.00,
+	function(v) return string.format("%.2fs", v) end,
+	function(txt)
+		local cleaned = txt:gsub("s", ""):gsub("^%s+", ""):gsub("%s+$", "")
+		return tonumber(cleaned)
+	end,
+	4,
+	true
+)
+
 do
 	local row = Instance.new("Frame")
 	row.Size = UDim2.new(1, -10, 0, 44)
 	row.BackgroundColor3 = BG_ROW
 	row.BorderSizePixel = 0
-	row.LayoutOrder = 3
+	row.LayoutOrder = 5
 	row.Parent = settingsPage
 	addCorner(row, 7)
 	applyMetallicSilverStroke(row, 1, 0.45)
-	table.insert(UIRefs.FullOnlySettingsRows, row)
+	table.insert(UIRefs.LiteSettingsRows, row)
 
 	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(0.64, -10, 1, 0)
+	lbl.Size = UDim2.new(0.62, -10, 1, 0)
 	lbl.Position = UDim2.fromOffset(12, 0)
 	lbl.BackgroundTransparency = 1
-	lbl.Text = "Aim At Camera Direction"
+	lbl.Text = "Auto Clicker Cursor Position"
 	lbl.TextColor3 = TEXT_WHITE
 	lbl.Font = FONT_BODY
-	lbl.TextSize = 14
+	lbl.TextSize = 13
 	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.TextTruncate = Enum.TextTruncate.AtEnd
 	lbl.Parent = row
 
-	local aimBtn = Instance.new("TextButton")
-	aimBtn.Size = UDim2.fromOffset(110, 28)
-	aimBtn.Position = UDim2.new(1, -120, 0.5, -14)
-	aimBtn.BackgroundColor3 = BG_BTN_OFF
-	aimBtn.BorderSizePixel = 0
-	aimBtn.Text = "OFF"
-	aimBtn.TextColor3 = TEXT_WHITE
-	aimBtn.Font = FONT_TITLE
-	aimBtn.TextSize = 13
-	aimBtn.Parent = row
-	addCorner(aimBtn, 5)
-	applyMetallicSilverStroke(aimBtn, 1, 0.35)
-	UIRefs.AimAtCameraBtn = aimBtn
+	local centerBtn = Instance.new("TextButton")
+	centerBtn.Size = UDim2.fromOffset(110, 28)
+	centerBtn.Position = UDim2.new(1, -120, 0.5, -14)
+	centerBtn.BackgroundColor3 = BG_BTN_OFF
+	centerBtn.BorderSizePixel = 0
+	centerBtn.Text = "Center"
+	centerBtn.TextColor3 = ROOT_GLOW
+	centerBtn.Font = FONT_TITLE
+	centerBtn.TextSize = 12
+	centerBtn.Parent = row
+	addCorner(centerBtn, 5)
+	applyMetallicSilverStroke(centerBtn, 1, 0.35)
 
-	aimBtn.MouseButton1Click:Connect(function()
-		if State.DeviceMode == "Lite" then
-			return
-		end
-		State.AimAtCamera = not State.AimAtCamera
-		applyDualModeLayout()
+	centerBtn.MouseButton1Click:Connect(function()
+		State.AutoClickPosX = nil
+		State.AutoClickPosY = nil
+		syncClickCursorPosition()
+		updateClickCursorVisibility()
 	end)
 end
 
@@ -1748,7 +1856,7 @@ addEditableNumberRow(
 		local cleaned = txt:gsub("s", ""):gsub("^%s+", ""):gsub("%s+$", "")
 		return tonumber(cleaned)
 	end,
-	4,
+	6,
 	true
 )
 
@@ -1757,7 +1865,7 @@ do
 	row.Size = UDim2.new(1, -10, 0, 44)
 	row.BackgroundColor3 = BG_ROW
 	row.BorderSizePixel = 0
-	row.LayoutOrder = 5
+	row.LayoutOrder = 7
 	row.Parent = settingsPage
 	addCorner(row, 7)
 	applyMetallicSilverStroke(row, 1, 0.45)
@@ -1840,16 +1948,16 @@ do
 	table.insert(UIRefs.NumberSyncFns, syncJumpIntervalUI)
 end
 
-addToggleRow(settingsPage, "No Clip", "NoClip", 6, true, State.NoClipKey.Name)
-addToggleRow(settingsPage, "Full Bright", "FullBright", 7, true)
-addToggleRow(settingsPage, "Night Mode", "NightMode", 8, true)
+addToggleRow(settingsPage, "No Clip", "NoClip", 8, true, State.NoClipKey.Name)
+addToggleRow(settingsPage, "Full Bright", "FullBright", 9, true)
+addToggleRow(settingsPage, "Night Mode", "NightMode", 10, true)
 
 do
 	local row = Instance.new("Frame")
 	row.Size = UDim2.new(1, -10, 0, 44)
 	row.BackgroundColor3 = BG_ROW
 	row.BorderSizePixel = 0
-	row.LayoutOrder = 9
+	row.LayoutOrder = 11
 	row.Parent = settingsPage
 	addCorner(row, 7)
 	applyMetallicSilverStroke(row, 1, 0.45)
@@ -1902,7 +2010,7 @@ addEditableNumberRow(
 		local cleaned = txt:gsub("%%", ""):gsub("^%s+", ""):gsub("%s+$", "")
 		return tonumber(cleaned)
 	end,
-	10,
+	12,
 	false
 )
 
@@ -1911,7 +2019,7 @@ do
 	row.Size = UDim2.new(1, -10, 0, 46)
 	row.BackgroundColor3 = BG_ROW
 	row.BorderSizePixel = 0
-	row.LayoutOrder = 11
+	row.LayoutOrder = 13
 	row.Parent = settingsPage
 	addCorner(row, 7)
 	applyMetallicSilverStroke(row, 1, 0.45)
@@ -1952,7 +2060,7 @@ do
 	row.Size = UDim2.new(1, -10, 0, 46)
 	row.BackgroundColor3 = BG_ROW
 	row.BorderSizePixel = 0
-	row.LayoutOrder = 12
+	row.LayoutOrder = 14
 	row.Parent = settingsPage
 	addCorner(row, 7)
 	applyMetallicSilverStroke(row, 1, 0.45)
@@ -2030,6 +2138,7 @@ local function playSplashThenOpen(duration)
 	splashActive = true
 	mainFrame.Visible = false
 	floatingBtn.Visible = false
+	updateClickCursorVisibility()
 
 	if activeSkipBtn and activeSkipBtn.Parent then
 		activeSkipBtn:Destroy()
@@ -2210,6 +2319,7 @@ selectTab("AUTO")
 refreshAllVisuals()
 mainFrame.Visible = false
 floatingBtn.Visible = false
+updateClickCursorVisibility()
 
 do
 	local cam = Workspace.CurrentCamera
@@ -2327,7 +2437,7 @@ end)
 task.spawn(function()
 	while true do
 		if State.AutoPunch and State.DeviceMode == "Full" then
-			tapCombatKey(AutoFeatureMeta.AutoPunch.actionKey, 0.03)
+			tapKey(AutoFeatureMeta.AutoPunch.actionKey, 0.03)
 			task.wait(0.08)
 		else
 			task.wait(0.05)
@@ -2337,8 +2447,8 @@ end)
 
 task.spawn(function()
 	while true do
-		if State.AutoOrb then
-			tapCombatKey(AutoFeatureMeta.AutoOrb.actionKey, 0.03)
+		if State.AutoOrb and State.DeviceMode == "Full" then
+			tapKey(AutoFeatureMeta.AutoOrb.actionKey, 0.03)
 			task.wait(0.08)
 		else
 			task.wait(0.05)
@@ -2349,7 +2459,7 @@ end)
 task.spawn(function()
 	while true do
 		if State.AutoBulletPunch and State.DeviceMode == "Full" then
-			tapCombatKey(AutoFeatureMeta.AutoBulletPunch.actionKey, 0.03)
+			tapKey(AutoFeatureMeta.AutoBulletPunch.actionKey, 0.03)
 			task.wait(0.08)
 		else
 			task.wait(0.05)
@@ -2360,7 +2470,7 @@ end)
 task.spawn(function()
 	while true do
 		if State.AutoSoulAttack and State.DeviceMode == "Full" then
-			tapCombatKey(AutoFeatureMeta.AutoSoulAttack.actionKey, 0.03)
+			tapKey(AutoFeatureMeta.AutoSoulAttack.actionKey, 0.03)
 			task.wait(0.08)
 		else
 			task.wait(0.05)
@@ -2391,6 +2501,17 @@ task.spawn(function()
 			task.wait(0.25)
 		else
 			task.wait(0.05)
+		end
+	end
+end)
+
+task.spawn(function()
+	while true do
+		if State.AutoClickerEnabled and not splashActive then
+			triggerAutoClickAtCurrentTarget()
+			task.wait(math.clamp(State.AutoClickInterval, 0.03, 5.00))
+		else
+			task.wait(0.08)
 		end
 	end
 end)
